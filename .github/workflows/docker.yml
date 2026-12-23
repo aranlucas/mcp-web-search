@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   docker:
-    runs-on: ubuntu-latest
+    # Native arm64 runner for the single linux/arm64 target; avoids ~21m of emulated Rust compilation.
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
       packages: write
