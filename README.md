@@ -18,3 +18,12 @@ docker buildx build --platform linux/arm64 \
 ```
 
 Docker Compose configuration lives in the `aranlucas/homelab` repo (`hosts/mac-mini/homeassistant/compose.yaml`).
+
+## Local verification
+
+Run `./check.sh` with Rust, rustfmt and Clippy installed (about 7 seconds with
+cached dependencies on an Apple Silicon Mac). It runs formatting, locked Clippy
+and tests against loopback servers, plus a parallel Linux arm64 image build
+with Docker Buildx (requires arm64 support or emulation). If Docker is missing
+or offline, it reports the skipped build. It doesn't contact ZeroRouter or
+Home Assistant, run the image, or publish anything.
