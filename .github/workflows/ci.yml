@@ -25,7 +25,10 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
-      - run: ./check.sh rust
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # Tests use a loopback mock server only; no external network or credentials.
+      - run: cargo test --locked
 
   image:
     # Native arm64 runner matches the published platform without emulation.
@@ -37,4 +40,9 @@ jobs:
       - name: Verify runner architecture
         run: test "$(uname -m)" = aarch64
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - run: ./check.sh image
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          push: false
+          provenance: false
