@@ -143,6 +143,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("ZEROROUTER_API_KEY is not set (or provide config.json)")?,
         tool_router: WebSearch::tool_router(),
     };
+    axum::serve(
+        tokio::net::TcpListener::bind("0.0.0.0:8765").await?,
+        router(server),
+    )
+    .await?;
+    Ok(())
+}
+
+fn router(server: WebSearch) -> axum::Router {
     let mut transport = StreamableHttpServerConfig::default();
     // Home Assistant uses the host's LAN address through the published Docker port.
     transport
@@ -155,20 +164,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // rmcp finishes closing the session before replying 202. Home Assistant's
     // MCP client only recognizes 200 or 204 as a successful DELETE.
-    let app =
-        axum::Router::new()
-            .route_service("/mcp", service)
-            .layer(axum::middleware::map_response(
-                |method: axum::http::Method, mut response: axum::response::Response| async move {
-                    use axum::http::{Method, StatusCode};
-                    if method == Method::DELETE && response.status() == StatusCode::ACCEPTED {
-                        *response.status_mut() = StatusCode::OK;
-                    }
-                    response
-                },
-            ));
-    axum::serve(tokio::net::TcpListener::bind("0.0.0.0:8765").await?, app).await?;
-    Ok(())
+    axum::Router::new()
+        .route_service("/mcp", service)
+        .layer(axum::middleware::map_response(
+            |method: axum::http::Method, mut response: axum::response::Response| async move {
+                use axum::http::{Method, StatusCode};
+                if method == Method::DELETE && response.status() == StatusCode::ACCEPTED {
+                    *response.status_mut() = StatusCode::OK;
+                }
+                response
+            },
+        ))
 }
 
 #[cfg(test)]
