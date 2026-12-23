@@ -143,6 +143,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("ZEROROUTER_API_KEY is not set (or provide config.json)")?,
         tool_router: WebSearch::tool_router(),
     };
+    axum::serve(
+        tokio::net::TcpListener::bind("0.0.0.0:8765").await?,
+        router(server),
+    )
+    .await?;
+    Ok(())
+}
+
+fn router(server: WebSearch) -> axum::Router {
     let mut transport = StreamableHttpServerConfig::default();
     // Home Assistant uses the host's LAN address through the published Docker port.
     transport
@@ -155,27 +164,145 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // rmcp finishes closing the session before replying 202. Home Assistant's
     // MCP client only recognizes 200 or 204 as a successful DELETE.
-    let app =
-        axum::Router::new()
-            .route_service("/mcp", service)
-            .layer(axum::middleware::map_response(
-                |method: axum::http::Method, mut response: axum::response::Response| async move {
-                    use axum::http::{Method, StatusCode};
-                    if method == Method::DELETE && response.status() == StatusCode::ACCEPTED {
-                        *response.status_mut() = StatusCode::OK;
-                    }
-                    response
-                },
-            ));
-    axum::serve(tokio::net::TcpListener::bind("0.0.0.0:8765").await?, app).await?;
-    Ok(())
+    axum::Router::new()
+        .route_service("/mcp", service)
+        .layer(axum::middleware::map_response(
+            |method: axum::http::Method, mut response: axum::response::Response| async move {
+                use axum::http::{Method, StatusCode};
+                if method == Method::DELETE && response.status() == StatusCode::ACCEPTED {
+                    *response.status_mut() = StatusCode::OK;
+                }
+                response
+            },
+        ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Json, Router, http::HeaderMap, routing::post};
-    use serde_json::json;
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+    };
+    use serde_json::{Value, json};
+
+    // Each test owns its Tokio runtime, which drops the listeners on exit.
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    async fn search_server(app: Router) -> WebSearch {
+        WebSearch {
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            endpoint: format!("{}/v1/search", serve(app).await),
+            api_key: "test-key".into(),
+            tool_router: WebSearch::tool_router(),
+        }
+    }
+
+    async fn mcp() -> (reqwest::Client, String) {
+        let upstream = Router::new().route("/v1/search", post(|Json(body): Json<Search>| async move {
+            if body.query == "fail" {
+                return Err((StatusCode::SERVICE_UNAVAILABLE, "test-key"));
+            }
+            Ok(Json(json!({"results":[{"title":body.query,"url":"https://example.org","content":"snippet"}]})))
+        }));
+        let server = search_server(upstream).await;
+        (
+            server.client.clone(),
+            format!("{}/mcp", serve(router(server)).await),
+        )
+    }
+
+    fn initialize(client: &reqwest::Client, url: &str, host: &str) -> reqwest::RequestBuilder {
+        client.post(url).header("host",host).header("accept","application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+            }}))
+    }
+
+    async fn result(response: reqwest::Response, id: u64) -> Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.text().await.unwrap();
+        let reply = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .find(|msg| msg["id"] == id)
+            .unwrap_or_else(|| panic!("Missing response {id}: {body}"));
+        assert!(reply.get("result").is_some(), "{reply}");
+        reply["result"].clone()
+    }
+
+    #[tokio::test]
+    async fn rejects_disallowed_host() {
+        let (client, url) = mcp().await;
+        let response = initialize(&client, &url, "other.invalid")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn mcp_session() {
+        let (client, url) = mcp().await;
+        let response = initialize(&client, &url, "mcp-web-search:8765")
+            .send()
+            .await
+            .unwrap();
+        let session = response.headers()["mcp-session-id"].clone();
+        let info = result(response, 1).await;
+        assert!(info["capabilities"]["tools"].is_object());
+        let request = |method| {
+            client
+                .request(method, &url)
+                .header("host", "mcp-web-search:8765")
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-session-id", &session)
+                .header(
+                    "mcp-protocol-version",
+                    info["protocolVersion"].as_str().unwrap(),
+                )
+        };
+        let post = |body: Value| request(reqwest::Method::POST).json(&body).send();
+        let ack = post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await
+            .unwrap();
+        assert_eq!(ack.status(), StatusCode::ACCEPTED);
+        let list = post(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .await
+            .unwrap();
+        assert_eq!(result(list, 2).await["tools"][0]["name"], "web_search");
+
+        let call = |id, query: &str| {
+            post(json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"web_search","arguments":{"query":query}}}))
+        };
+        let hits = result(call(3, "rust").await.unwrap(), 3).await;
+        assert_eq!(
+            hits["content"][0]["text"],
+            "1. rust\nhttps://example.org\nsnippet"
+        );
+        let failure = result(call(4, "fail").await.unwrap(), 4).await;
+        let text = failure["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("Web search failed: ") && text.contains("503"),
+            "{text}"
+        );
+        assert!(!failure.to_string().contains("test-key"));
+
+        let closed = request(reqwest::Method::DELETE).send().await.unwrap();
+        assert_eq!(closed.status(), StatusCode::OK);
+    }
 
     #[tokio::test]
     async fn search_limits_and_formats_results() {
@@ -187,14 +314,7 @@ mod tests {
                 {"title": "Second", "content": null}
             ]}))
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let server = WebSearch {
-            client: reqwest::Client::new(),
-            endpoint: format!("http://{}/v1/search", listener.local_addr().unwrap()),
-            api_key: "test-key".into(),
-            tool_router: WebSearch::tool_router(),
-        };
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = search_server(app).await;
         let first = format!("1. a b\nhttps://example.org\n{}...", "猫".repeat(900));
         for args in [
             json!({"query":"1","max_results":0}),
@@ -209,7 +329,6 @@ mod tests {
             };
             assert_eq!(server.web_search(Parameters(request)).await, expected);
         }
-        task.abort();
     }
 
     #[test]
