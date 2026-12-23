@@ -27,3 +27,11 @@ and tests against loopback servers, plus a parallel Linux arm64 image build
 with Docker Buildx (requires arm64 support or emulation). If Docker is missing
 or offline, it reports the skipped build. It doesn't contact ZeroRouter or
 Home Assistant, run the image, or publish anything.
+
+## Releases
+
+Use Conventional Commits for PR titles because squash merges use the title.
+A `feat:` or `fix:` on main lets release-please open or update a release PR.
+Merging it creates the changelog, GitHub release and tag, and publishes the
+arm64 image with both `vX.Y.Z` and `X.Y.Z` tags. To retry the image build,
+run **Build and push image** manually on the release tag.
