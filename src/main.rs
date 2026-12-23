@@ -124,6 +124,29 @@ impl ServerHandler for WebSearch {
     }
 }
 
+#[expect(deprecated, reason = "retain the ring provider used by reqwest 0.12")]
+fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    rustls::crypto::ring::default_provider().into()
+}
+
+fn search_roots() -> rustls::RootCertStore {
+    // The scratch image has no platform certificate store.
+    rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+}
+
+fn search_client(roots: rustls::RootCertStore) -> reqwest::ClientBuilder {
+    let mut tls = rustls::ClientConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config: Config = match fs::read("config.json") {
@@ -134,10 +157,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = setting("ZEROROUTER_ROOT", config.root)
         .unwrap_or_else(|| "https://zerorouter.fly.dev".into());
     let server = WebSearch {
-        client: reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?,
+        client: search_client(search_roots()).build()?,
         endpoint: format!("{}/v1/search", root.trim_end_matches('/')),
         api_key: setting("ZEROROUTER_API_KEY", config.api_key)
             .ok_or("ZEROROUTER_API_KEY is not set (or provide config.json)")?,
@@ -197,7 +217,7 @@ mod tests {
 
     async fn search_server(app: Router) -> WebSearch {
         WebSearch {
-            client: reqwest::Client::builder()
+            client: search_client(search_roots())
                 .no_proxy()
                 .timeout(Duration::from_secs(5))
                 .build()
@@ -329,6 +349,66 @@ mod tests {
             };
             assert_eq!(server.web_search(Parameters(request)).await, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn search_over_https_requests_uncompressed_json() {
+        use hyper::{Response, server::conn::http1, service::service_fn};
+        use hyper_util::rt::TokioIo;
+        use tokio_rustls::TlsAcceptor;
+
+        let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let cert = identity.cert.der().clone();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+        let tls = rustls::ServerConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("ring supports the default TLS versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key.into())
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("https://{}/v1/search", listener.local_addr().unwrap());
+        let upstream = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let stream = TlsAcceptor::from(std::sync::Arc::new(tls))
+                .accept(socket)
+                .await
+                .unwrap();
+            http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(
+                    TokioIo::new(stream),
+                    service_fn(|req| async move {
+                        assert!(!req.headers().contains_key("accept-encoding"));
+                        Ok::<_, std::convert::Infallible>(Response::new(
+                            r#"{"results":[{"title":"secure"}]}"#.to_owned(),
+                        ))
+                    }),
+                )
+                .await
+                .unwrap();
+        });
+
+        let mut roots = search_roots();
+        assert!(!roots.is_empty());
+        roots.add(cert).unwrap();
+        let server = WebSearch {
+            client: search_client(roots)
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            endpoint,
+            api_key: "test-key".into(),
+            tool_router: WebSearch::tool_router(),
+        };
+        let request = Search {
+            query: "rust".into(),
+            max_results: 1,
+        };
+        let hits = server.search(&request).await.unwrap().results.unwrap();
+        assert_eq!(hits[0].title.as_deref(), Some("secure"));
+        upstream.await.unwrap();
     }
 
     #[test]
