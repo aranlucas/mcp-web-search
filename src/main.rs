@@ -106,11 +106,15 @@ impl WebSearch {
     /// sports scores, prices, or any fact that could have changed recently.
     /// Returns the top results with title, URL and a snippet.
     #[tool]
-    async fn web_search(&self, Parameters(mut request): Parameters<Search>) -> String {
+    async fn web_search(
+        &self,
+        Parameters(mut request): Parameters<Search>,
+    ) -> Result<String, String> {
         request.max_results = request.max_results.clamp(1, 10);
+        // rmcp sends an Err as a tool result with `isError: true`.
         match self.search(&request).await {
-            Ok(response) => format_results(response, request.max_results as usize),
-            Err(error) => format!("Web search failed: {error}"),
+            Ok(response) => Ok(format_results(response, request.max_results as usize)),
+            Err(error) => Err(format!("Web search failed: {error}")),
         }
     }
 }
@@ -312,7 +316,9 @@ mod tests {
             hits["content"][0]["text"],
             "1. rust\nhttps://example.org\nsnippet"
         );
+        assert_eq!(hits["isError"], false);
         let failure = result(call(4, "fail").await.unwrap(), 4).await;
+        assert_eq!(failure["isError"], true, "{failure}");
         let text = failure["content"][0]["text"].as_str().unwrap();
         assert!(
             text.starts_with("Web search failed: ") && text.contains("503"),
@@ -347,7 +353,7 @@ mod tests {
             } else {
                 format!("{first}\n\n2. Second\n\n")
             };
-            assert_eq!(server.web_search(Parameters(request)).await, expected);
+            assert_eq!(server.web_search(Parameters(request)).await, Ok(expected));
         }
     }
 
