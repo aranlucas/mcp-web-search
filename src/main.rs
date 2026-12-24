@@ -1,5 +1,6 @@
 use std::{env, fs, io, time::Duration};
 
+use axum::serve::ListenerExt;
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -154,6 +155,9 @@ fn search_client(roots: rustls::RootCertStore) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .timeout(Duration::from_secs(30))
+        // ZeroRouter kept idle connections open for at least 180 seconds. Stay below that:
+        // reuse skips a new TLS handshake, and we should let go before the other side does.
+        .pool_idle_timeout(Duration::from_secs(150))
         .redirect(reqwest::redirect::Policy::none())
 }
 
@@ -173,11 +177,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("ZEROROUTER_API_KEY is not set (or provide config.json)")?,
         tool_router: WebSearch::tool_router(),
     };
-    axum::serve(
-        tokio::net::TcpListener::bind(("0.0.0.0", port()?)).await?,
-        router(server),
-    )
-    .await?;
+    // A search reply is an SSE priming event, then the result. With Nagle's algorithm on,
+    // the result waits for the client's delayed ACK of the first write, about 40 ms.
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port()?))
+        .await?
+        .tap_io(|stream| {
+            // The connection still works without it, only slower.
+            let _ = stream.set_nodelay(true);
+        });
+    axum::serve(listener, router(server)).await?;
     Ok(())
 }
 
@@ -398,6 +406,60 @@ mod tests {
             !text.contains("127.0.0.1") && !text.contains("private-path"),
             "{text}"
         );
+    }
+
+    #[tokio::test]
+    async fn search_reconnects_after_upstream_closes_an_idle_connection() {
+        use hyper::{Response, server::conn::http1, service::service_fn};
+        use hyper_util::rt::TokioIo;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = search_server(Router::new()).await;
+        server.endpoint = format!("http://{}/v1/search", listener.local_addr().unwrap());
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let close = Arc::new(tokio::sync::Notify::new());
+        let (connections, closing) = (accepted.clone(), close.clone());
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                connections.fetch_add(1, Ordering::SeqCst);
+                let connection = http1::Builder::new().serve_connection(
+                    TokioIo::new(socket),
+                    service_fn(|_| async {
+                        Ok::<_, std::convert::Infallible>(Response::new(
+                            r#"{"results":[]}"#.to_owned(),
+                        ))
+                    }),
+                );
+                // Dropping the connection closes it without a `connection: close` header.
+                tokio::select! {
+                    _ = connection => {}
+                    _ = closing.notified() => {}
+                }
+            }
+        });
+
+        let search = || async {
+            let request = Search {
+                query: "rust".into(),
+                max_results: 1,
+            };
+            server.web_search(Parameters(request)).await
+        };
+        let found = Ok("No web results found.".to_owned());
+        assert_eq!(search().await, found);
+        assert_eq!(search().await, found);
+        assert_eq!(accepted.load(Ordering::SeqCst), 1, "connection is reused");
+
+        close.notify_one();
+        // Let the close reach the client while its connection is idle.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(search().await, found);
+        assert_eq!(accepted.load(Ordering::SeqCst), 2, "search reconnects");
     }
 
     #[tokio::test]
