@@ -86,16 +86,22 @@ struct WebSearch {
 }
 
 impl WebSearch {
-    async fn search(&self, request: &Search) -> Result<Response, reqwest::Error> {
-        self.client
+    async fn search(&self, request: &Search) -> Result<Response, String> {
+        // Clients see these errors, so they leave out the upstream URL and reason phrase.
+        let describe = |error: reqwest::Error| error.without_url().to_string();
+        let response = self
+            .client
             .post(&self.endpoint)
             .bearer_auth(&self.api_key)
             .json(request)
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await
+            .map_err(describe)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("the search service answered {}", status.as_u16()));
+        }
+        response.json().await.map_err(describe)
     }
 }
 
@@ -355,6 +361,39 @@ mod tests {
             };
             assert_eq!(server.web_search(Parameters(request)).await, Ok(expected));
         }
+    }
+
+    #[tokio::test]
+    async fn search_errors_leave_out_the_upstream_url() {
+        let app = Router::new().route(
+            "/private-path/v1/search",
+            post(|Json(body): Json<Search>| async move {
+                let status = StatusCode::from_bytes(body.query.as_bytes()).unwrap();
+                (status, Json(json!({"results": []})))
+            }),
+        );
+        let mut server = search_server(app).await;
+        let root = server.endpoint.trim_end_matches("/v1/search").to_owned();
+        server.endpoint = format!("{root}/private-path/v1/search");
+        let search = |query: &str| Search {
+            query: query.into(),
+            max_results: 5,
+        };
+        for status in ["302", "503"] {
+            let failure = server.web_search(Parameters(search(status))).await;
+            let expected = format!("Web search failed: the search service answered {status}");
+            assert_eq!(failure, Err(expected));
+        }
+
+        let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        server.endpoint = format!("http://{}/private-path", unused.local_addr().unwrap());
+        drop(unused);
+        let failure = server.web_search(Parameters(search("200"))).await;
+        let text = failure.unwrap_err();
+        assert!(
+            !text.contains("127.0.0.1") && !text.contains("private-path"),
+            "{text}"
+        );
     }
 
     #[tokio::test]
