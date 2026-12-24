@@ -4,13 +4,20 @@ Rust MCP server that gives Home Assistant's conversation agent a `web_search` to
 
 ## Runtime
 
-- Port: `8765` (HTTP MCP endpoint at `/mcp`)
+- Port: `PORT`, default `8765` (HTTP MCP endpoint at `/mcp`)
 - Environment:
   - `ZEROROUTER_ROOT` (default `https://zerorouter.fly.dev`)
   - `ZEROROUTER_API_KEY` (required unless `config.json` is provided)
 - Image: `ghcr.io/aranlucas/mcp-web-search:v1.0.0`
 
 Docker Compose configuration lives in the `aranlucas/homelab` repo (`hosts/mac-mini/homeassistant/compose.yaml`).
+
+## Develop
+
+`pnpm dev` runs `cargo run` through varlock and portless. Varlock reads `.env.schema` and gets
+`ZEROROUTER_API_KEY` from the `/mcp-web-search` folder of our Infisical, using the
+`infisical-personal-dev` Keychain login. Without that login, set `NO_INFISICAL=true` and put the key
+in an ignored `.env.local`. Start the portless proxy first (`portless proxy start --https`).
 
 ## Verify
 
