@@ -174,11 +174,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_router: WebSearch::tool_router(),
     };
     axum::serve(
-        tokio::net::TcpListener::bind("0.0.0.0:8765").await?,
+        tokio::net::TcpListener::bind(("0.0.0.0", port()?)).await?,
         router(server),
     )
     .await?;
     Ok(())
+}
+
+fn port() -> Result<u16, std::num::ParseIntError> {
+    setting("PORT", None).map_or(Ok(8765), |p| p.parse())
 }
 
 fn router(server: WebSearch) -> axum::Router {
