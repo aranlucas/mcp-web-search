@@ -14,7 +14,7 @@ Never drive port 8765 on the host. The server always listens there, so a deploye
 Needs Docker, Node, `curl` and `lsof`. Every port is random and on loopback, so runs can share a machine. The image leaves out `config.json`, so a developer's key cannot get in. Not verified: Docker on Linux, where `host.docker.internal` may not reach a loopback stub.
 
 ```sh
-RUN=$(mktemp -d); EVIDENCE=${VERIFY_EVIDENCE:-$(mktemp -d)}; mkdir -p "$EVIDENCE"; NAME=verify-web-search-$$
+RUN=$(mktemp -d) && : > "$RUN/.verify-run" || RUN=; EVIDENCE=${VERIFY_EVIDENCE:-$(mktemp -d)}; mkdir -p "$EVIDENCE"; NAME=verify-web-search-$$
 cat > "$RUN/stub.mjs" <<'JS'
 import { createServer } from "node:http";
 const hit = (title, content = "snippet") => ({ title, url: " https://example.org ", content });
@@ -72,7 +72,7 @@ Follow the [feature map](features/README.md). Read `isError` and the text, not o
 docker logs $NAME > "$EVIDENCE/server.log" 2>&1
 docker rm -f $NAME > /dev/null; docker image rm $NAME > /dev/null; kill $STUB 2> /dev/null; sleep 1
 docker ps -a --filter name=$NAME -q; lsof -nP -iTCP:$STUB_PORT -iTCP:$(echo "$URL" | grep -oE '[0-9]+/' | tr -d /) -sTCP:LISTEN
-rm -rf "${RUN:?}"; ls "$EVIDENCE"; echo "evidence: $EVIDENCE"
+[ -f "${RUN:?}/.verify-run" ] && rm -rf "$RUN"; ls "$EVIDENCE"; echo "evidence: $EVIDENCE"
 ```
 
 Expect only the evidence list. A container ID or a listener above it means that something is still running.
