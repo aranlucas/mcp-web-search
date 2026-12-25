@@ -46,3 +46,4 @@ jobs:
           platforms: linux/arm64
           push: false
           provenance: false
+          cache-from: type=gha

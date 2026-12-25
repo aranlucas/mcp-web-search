@@ -1,10 +1,11 @@
 FROM rust:trixie AS builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+# Compile dependencies against an empty main, so source edits reuse this layer.
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --locked --release
 COPY src ./src
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/build/target \
-    cargo build --locked --release && cp target/release/mcp-web-search /server
+# The checkout can be older than the empty main's build, which Cargo would call fresh.
+RUN touch src/main.rs && cargo build --locked --release && cp target/release/mcp-web-search /server
 
 # Keep only the stripped binary, dynamic loader and linked libraries.
 # rustls embeds the trusted roots, so no system certificate bundle is needed.
