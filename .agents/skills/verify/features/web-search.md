@@ -57,7 +57,7 @@ Preconditions: the server answers `406` and the stub is running.
 7. Stop the stub and search again. Expect `"isError":true` and `exit 5`, and the server still lists its tool.
 
    ```sh
-   kill $STUB; sleep 1; search '{"query":"rust"}'; inspect --method tools/list | grep '"name"'
+   doctor && processes stop && search '{"query":"rust"}'; inspect --method tools/list | grep '"name"'
    ```
 
 ## Gotchas
