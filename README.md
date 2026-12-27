@@ -1,12 +1,14 @@
-# mcp-web-search
+# Web search for Home Assistant
 
-Rust MCP server that gives Home Assistant's conversation agent a `web_search` tool backed by ZeroRouter `/v1/search`.
+This Rust MCP server gives Home Assistant’s conversation agent a `web_search` tool. It forwards searches to [ZeroRouter](https://router.lucasarango.space/) at `/v1/search`.
+
+![A brass magnifier brings one source into focus among a network of papers.](docs/images/cover.jpg)
 
 ## Runtime
 
 - Port: `PORT`, default `8765` (HTTP MCP endpoint at `/mcp`)
 - Environment:
-  - `ZEROROUTER_ROOT` (default `https://zerorouter.fly.dev`)
+  - `ZEROROUTER_ROOT` (default `https://router.lucasarango.space`)
   - `ZEROROUTER_API_KEY` (required unless `config.json` is provided)
 - Image: `ghcr.io/aranlucas/mcp-web-search:v1.0.0`
 

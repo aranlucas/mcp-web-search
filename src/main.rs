@@ -169,7 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => return Err(e.into()),
     };
     let root = setting("ZEROROUTER_ROOT", config.root)
-        .unwrap_or_else(|| "https://zerorouter.fly.dev".into());
+        .unwrap_or_else(|| "https://router.lucasarango.space".into());
     let server = WebSearch {
         client: search_client(search_roots()).build()?,
         endpoint: format!("{}/v1/search", root.trim_end_matches('/')),
