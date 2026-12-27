@@ -238,13 +238,17 @@ mod tests {
     }
 
     async fn search_server(app: Router) -> WebSearch {
+        test_server(search_roots(), format!("{}/v1/search", serve(app).await))
+    }
+
+    fn test_server(roots: rustls::RootCertStore, endpoint: String) -> WebSearch {
         WebSearch {
-            client: search_client(search_roots())
+            client: search_client(roots)
                 .no_proxy()
                 .timeout(Duration::from_secs(5))
                 .build()
                 .unwrap(),
-            endpoint: format!("{}/v1/search", serve(app).await),
+            endpoint,
             api_key: "test-key".into(),
             tool_router: WebSearch::tool_router(),
         }
@@ -503,16 +507,7 @@ mod tests {
         let mut roots = search_roots();
         assert!(!roots.is_empty());
         roots.add(cert).unwrap();
-        let server = WebSearch {
-            client: search_client(roots)
-                .no_proxy()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .unwrap(),
-            endpoint,
-            api_key: "test-key".into(),
-            tool_router: WebSearch::tool_router(),
-        };
+        let server = test_server(roots, endpoint);
         let request = Search {
             query: "rust".into(),
             max_results: 1,

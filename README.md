@@ -19,7 +19,8 @@ Docker Compose configuration lives in the `aranlucas/homelab` repo (`hosts/mac-m
 `pnpm dev` runs `cargo run` through varlock and portless. Varlock reads `.env.schema` and gets
 `ZEROROUTER_API_KEY` from the `/mcp-web-search` folder of our Infisical, using the
 `infisical-personal-dev` Keychain login. Without that login, set `NO_INFISICAL=true` and put the key
-in an ignored `.env.local`. Start the portless proxy first (`portless proxy start --https`).
+in an ignored `.env.local` or in `config.json` as `api_key`. You can also set `root` in that file.
+Nonempty environment variables take precedence. Start the portless proxy first (`portless proxy start --https`).
 
 ## Verify
 
