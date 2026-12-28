@@ -1,4 +1,4 @@
-use std::{env, fs, io, time::Duration};
+use std::{collections::HashSet, env, fs, io, time::Duration};
 
 use axum::serve::ListenerExt;
 use rmcp::{
@@ -38,38 +38,47 @@ fn default_limit() -> i64 {
 
 #[derive(Deserialize)]
 struct Response {
-    results: Option<Vec<Hit>>,
+    // A malformed hit should not prevent decoding the rest of the response.
+    results: Option<Vec<serde_json::Value>>,
 }
 
-#[derive(Deserialize)]
-struct Hit {
-    title: Option<String>,
-    url: Option<String>,
-    content: Option<String>,
-}
-
-fn normalize(value: Option<String>) -> String {
-    value
-        .unwrap_or_default()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+fn normalize(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn format_results(response: Response, limit: usize) -> String {
     let mut chunks = Vec::new();
-    for hit in response.results.unwrap_or_default().into_iter().take(limit) {
-        let title = normalize(hit.title);
-        let url = hit.url.unwrap_or_default();
-        let mut snippet = normalize(hit.content);
+    let mut seen = HashSet::new();
+    for hit in response.results.unwrap_or_default() {
+        let field = |name: &str| hit[name].as_str().unwrap_or_default().trim();
+        let url = field("url");
+        let mut lines = Vec::new();
+        let title = field("title");
+        if !title.is_empty() {
+            lines.push(normalize(title));
+        }
+        if !url.contains(char::is_whitespace)
+            && let Ok(parsed) = reqwest::Url::parse(url)
+            && matches!(parsed.scheme(), "http" | "https")
+        {
+            if !seen.insert(parsed) {
+                continue;
+            }
+            lines.push(url.to_owned());
+        }
+        let mut snippet = normalize(field("content"));
         if let Some((end, _)) = snippet.char_indices().nth(900) {
             snippet = format!("{}...", snippet[..end].trim_end());
         }
-        chunks.push(format!(
-            "{}. {title}\n{}\n{snippet}",
-            chunks.len() + 1,
-            url.trim()
-        ));
+        if !snippet.is_empty() {
+            lines.push(snippet);
+        }
+        if !lines.is_empty() {
+            chunks.push(format!("{}. {}", chunks.len() + 1, lines.join("\n")));
+            if chunks.len() == limit {
+                break;
+            }
+        }
     }
     if chunks.is_empty() {
         "No web results found.".into()
@@ -373,10 +382,52 @@ mod tests {
             let expected = if args["query"] == "1" {
                 first.clone()
             } else {
-                format!("{first}\n\n2. Second\n\n")
+                format!("{first}\n\n2. Second")
             };
             assert_eq!(server.web_search(Parameters(request)).await, Ok(expected));
         }
+    }
+
+    #[tokio::test]
+    async fn search_counts_only_usable_distinct_results() {
+        let app = Router::new().route(
+            "/v1/search",
+            post(|| async {
+                Json(json!({"results": [
+                    null, 42, {}, {"title": " ", "url": false, "content": []},
+                    {"url": "javascript:void(0)"},
+                    {"title": "First", "url": " https://EXAMPLE.org ", "content": {}},
+                    {"title": "Duplicate", "url": "https://example.org/"},
+                    {"title": 3, "url": "https://example.org/?page=2", "content": " next\n page "},
+                    {"title": "Beyond limit"}
+                ]}))
+            }),
+        );
+        let server = search_server(app).await;
+        let request = Search {
+            query: "rust".into(),
+            max_results: 2,
+        };
+        assert_eq!(
+            server.web_search(Parameters(request)).await.unwrap(),
+            "1. First\nhttps://EXAMPLE.org\n\n2. https://example.org/?page=2\nnext page"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_ignores_unusable_records() {
+        let app = Router::new().route("/v1/search", post(|| async {
+            Json(json!({"results": [null, [], {"url": "broken link", "title": "\t", "content": 1}]}))
+        }));
+        let server = search_server(app).await;
+        let request = Search {
+            query: "rust".into(),
+            max_results: 5,
+        };
+        assert_eq!(
+            server.web_search(Parameters(request)).await.unwrap(),
+            "No web results found."
+        );
     }
 
     #[tokio::test]
@@ -513,7 +564,7 @@ mod tests {
             max_results: 1,
         };
         let hits = server.search(&request).await.unwrap().results.unwrap();
-        assert_eq!(hits[0].title.as_deref(), Some("secure"));
+        assert_eq!(hits[0]["title"], "secure");
         upstream.await.unwrap();
     }
 

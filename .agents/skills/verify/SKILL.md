@@ -92,7 +92,10 @@ const server = createServer(async (req, res) => {
   const { query } = JSON.parse(body);
   res.writeHead(status[query] ?? 200, { "content-type": "application/json", location: "/elsewhere" });
   if (query === "moved") return res.end();
-  res.end(JSON.stringify({ results: canned[query] ?? Array.from({ length: 12 }, (_, i) => hit(`${query} ${i + 1}`)) }));
+  const results = canned[query] ?? Array.from({ length: 12 }, (_, i) => ({
+    ...hit(`${query} ${i + 1}`), url: `https://example.org/${i + 1}`
+  }));
+  res.end(JSON.stringify({ results }));
 });
 server.listen(0, "127.0.0.1", () => console.log("port", server.address().port));
 JS
