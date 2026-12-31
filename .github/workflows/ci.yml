@@ -3,6 +3,7 @@ name: CI
 # Untrusted pull request validation: read-only token, no registry login, no push.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -13,6 +14,7 @@ concurrency:
 
 jobs:
   rust:
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,8 +31,15 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Tests use a loopback mock server only; no external network or credentials.
       - run: cargo test --locked
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      - run: pnpm test
 
   image:
+    if: ${{ github.event.pull_request.draft != true }}
     # Native arm64 runner matches the published platform without emulation.
     runs-on: ubuntu-24.04-arm
     steps:

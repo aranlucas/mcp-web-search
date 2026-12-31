@@ -3,11 +3,19 @@
   "private": true,
   "packageManager": "pnpm@12.30.1",
   "scripts": {
-    "dev": "varlock run --inject vars -- portless run cargo run"
+    "dev": "varlock run --inject vars -- portless run cargo run",
+    "build": "cargo build --locked",
+    "lint": "cargo clippy --locked --all-targets -- -D warnings",
+    "format": "cargo fmt",
+    "format:check": "cargo fmt --check",
+    "test": "vitest run",
+    "test:rust": "cargo test --locked",
+    "check": "pnpm format:check && pnpm lint && pnpm test:rust && pnpm test"
   },
   "devDependencies": {
     "@varlock/infisical-plugin": "2.1.3",
     "portless": "0.19.0",
-    "varlock": "1.26.0"
+    "varlock": "1.26.0",
+    "vitest": "5.1.2"
   }
 }
