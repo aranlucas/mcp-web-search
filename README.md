@@ -37,4 +37,4 @@ docker buildx build --platform linux/arm64 --provenance=false --output type=cach
 
 Use Conventional Commits for PR titles. A `feat:` or `fix:` on main lets release-please open or update a release PR; merging it publishes the release and image. To retry the image build, run **Build and push image** manually on the release tag.
 
-Run `pnpm install --frozen-lockfile` and `pnpm check` for Rust formatting, Clippy, the Rust tests, and the Vitest suite. The startup tests run the Rust binary from a temporary directory without credentials. They check that a missing or empty API key is rejected before the server starts listening.
+Run `pnpm install --frozen-lockfile` and `pnpm check` for Rust formatting, Clippy, the Rust tests, and the Vitest suite. The startup tests run the Rust binary from a temporary directory without credentials. They check that a missing or empty API key is rejected before the server starts listening. The shutdown test checks that SIGTERM lets a running search finish and then stops the server.

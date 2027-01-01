@@ -11,6 +11,7 @@ use rmcp::{
     },
 };
 use serde::{Deserialize, Serialize};
+use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Default, Deserialize)]
 struct Config {
@@ -186,6 +187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("ZEROROUTER_API_KEY is not set (or provide config.json)")?,
         tool_router: WebSearch::tool_router(),
     };
+    let mut terminate = signal(SignalKind::terminate())?;
     // A search reply is an SSE priming event, then the result. With Nagle's algorithm on,
     // the result waits for the client's delayed ACK of the first write, about 40 ms.
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port()?))
@@ -194,7 +196,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The connection still works without it, only slower.
             let _ = stream.set_nodelay(true);
         });
-    axum::serve(listener, router(server)).await?;
+    // The container runs this as PID 1, where Linux ignores SIGTERM unless it is handled.
+    axum::serve(listener, router(server))
+        .with_graceful_shutdown(async move {
+            terminate.recv().await;
+            // Running searches may finish, but a client's open event stream never does.
+            // Leave before Docker's 10 second limit.
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                std::process::exit(0);
+            });
+        })
+        .await?;
     Ok(())
 }
 
